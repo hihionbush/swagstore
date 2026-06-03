@@ -53,10 +53,13 @@ class Account {
     return Account.verifyPassword(password, user.passwordHash) ? user : null;
   }
 
-  static add({ name, email, password, address }) {
+  static add({ name, email, password, address, role = 'customer' }) {
     const normalizedEmail = String(email).trim().toLowerCase();
     if (!name || !normalizedEmail || !password || !address) {
       throw new Error('All fields are required.');
+    }
+    if (!['customer', 'staff'].includes(role)) {
+      throw new Error('Invalid account role.');
     }
     if (Account.findByEmail(normalizedEmail)) {
       throw new Error('Email already registered.');
@@ -69,7 +72,7 @@ class Account {
       email:        normalizedEmail,
       address:      String(address).trim(),
       passwordHash: Account.hashPassword(password),
-      role:         'customer',
+      role,
       createdAt:    new Date().toISOString(),
     };
     accounts.push(newAccount);

@@ -81,6 +81,15 @@ describe('Account.add()', () => {
     expect(acc.email).toBe('upper@case.com');
   });
 
+  test('can classify an account as staff', () => {
+    const acc = Account.add({ ...SAMPLE, role: 'staff' });
+    expect(acc.role).toBe('staff');
+  });
+
+  test('rejects unknown account roles', () => {
+    expect(() => Account.add({ ...SAMPLE, role: 'admin' })).toThrow('Invalid account role.');
+  });
+
   test('preserves existing accounts when adding new one', () => {
     Account.add(SAMPLE);
     Account.add({ ...SAMPLE, email: 'second@example.com' });

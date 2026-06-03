@@ -12,6 +12,12 @@ exports.requireLogin = (req, res, next) => {
   res.redirect('/login?error=1');
 };
 
+exports.requireStaff = (req, res, next) => {
+  if (!req.session.user) return res.redirect('/login?error=1');
+  if (req.session.user.role === 'staff') return next();
+  return res.status(403).json({ error: 'Staff access required.' });
+};
+
 exports.showLogin = (req, res) => {
   const cart = getCart(req);
   res.render('login', {

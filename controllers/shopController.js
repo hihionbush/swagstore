@@ -3,12 +3,25 @@ const Product  = require('../models/Product');
 const Category = require('../models/Category');
 const Cart     = require('../models/Cart');
 const Order    = require('../models/Order');
+const Account  = require('../models/Account');
 
 function getCart(req) {
   return new Cart(req.session.cart || {});
 }
 function saveCart(req, cart) {
   req.session.cart = cart.toJSON();
+}
+
+function parseStaffItems(body) {
+  if (body.items) {
+    const items = typeof body.items === 'string' ? JSON.parse(body.items) : body.items;
+    if (!Array.isArray(items)) throw new Error('Order items must be an array.');
+    return items;
+  }
+  if (body.productId) {
+    return [{ productId: body.productId, qty: body.qty || 1 }];
+  }
+  return [];
 }
 
 // GET /
@@ -134,4 +147,87 @@ exports.placeOrder = (req, res) => {
   cart.clear();
   saveCart(req, cart);
   res.render('order-complete', { order, cartCount: 0 });
+};
+
+exports.staffListProducts = (_req, res) => {
+  res.json(Product.getAll());
+};
+
+exports.staffCreateProduct = (req, res) => {
+  try {
+    const product = Product.add(req.body);
+    res.status(201).json(product);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+};
+
+exports.staffGetProduct = (req, res) => {
+  const product = Product.getById(req.params.id);
+  if (!product) return res.status(404).json({ error: 'Product not found.' });
+  return res.json(product);
+};
+
+exports.staffUpdateProduct = (req, res) => {
+  try {
+    const product = Product.update(req.params.id, req.body);
+    res.json(product);
+  } catch (err) {
+    res.status(err.message === 'Product not found.' ? 404 : 400).json({ error: err.message });
+  }
+};
+
+exports.staffDeleteProduct = (req, res) => {
+  try {
+    const product = Product.delete(req.params.id);
+    res.json({ deleted: true, product });
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+};
+
+exports.staffPlaceOrderForCustomer = (req, res) => {
+  try {
+    const customer = Account.findById(req.body.customerId);
+    if (!customer || customer.role !== 'customer') {
+      return res.status(404).json({ error: 'Customer not found.' });
+    }
+
+    const items = parseStaffItems(req.body).map(item => {
+      const product = Product.getById(item.productId);
+      const qty = Number(item.qty || 1);
+      if (!product) throw new Error(`Product ${item.productId} not found.`);
+      if (!Number.isInteger(qty) || qty <= 0) throw new Error('Quantity must be a positive integer.');
+      return {
+        product,
+        qty,
+        subtotal: +(product.price * qty).toFixed(2),
+      };
+    });
+
+    if (items.length === 0) {
+      return res.status(400).json({ error: 'Order must include at least one item.' });
+    }
+
+    const subtotal = +items.reduce((sum, item) => sum + item.subtotal, 0).toFixed(2);
+    const tax = +(subtotal * 0.08).toFixed(2);
+    const order = Order.add({
+      id:        'ORD-' + Date.now(),
+      userId:    customer.id,
+      email:     customer.email,
+      items,
+      subtotal,
+      tax,
+      total:     +(subtotal + tax).toFixed(2),
+      name:      req.body.name || customer.name,
+      address:   req.body.address || customer.address,
+      staffId:   req.session.user.id,
+      placedBy:  'staff',
+      placedAt:  new Date().toLocaleString('vi-VN'),
+    });
+
+    return res.status(201).json(order);
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
 };

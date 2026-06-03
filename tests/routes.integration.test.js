@@ -6,38 +6,45 @@ const request  = require('supertest');
 const createApp = require('../app');
 const Account  = require('../models/Account');
 const Order    = require('../models/Order');
+const Product  = require('../models/Product');
 
 const accountsFile = path.join(__dirname, '..', 'data', 'accounts.json');
 const ordersFile   = path.join(__dirname, '..', 'data', 'orders.json');
+const productsFile = path.join(__dirname, '..', 'data', 'products.json');
 const accBackup    = accountsFile + '.bak';
 const ordBackup    = ordersFile   + '.bak';
+const prodBackup   = productsFile + '.bak';
 
 let app;
 
 beforeAll(() => {
   if (fs.existsSync(accountsFile)) fs.copyFileSync(accountsFile, accBackup);
   if (fs.existsSync(ordersFile))   fs.copyFileSync(ordersFile,   ordBackup);
+  if (fs.existsSync(productsFile)) fs.copyFileSync(productsFile, prodBackup);
   app = createApp();
 });
 
 afterAll(() => {
   if (fs.existsSync(accBackup)) { fs.copyFileSync(accBackup, accountsFile); fs.unlinkSync(accBackup); }
   if (fs.existsSync(ordBackup)) { fs.copyFileSync(ordBackup, ordersFile);   fs.unlinkSync(ordBackup); }
+  if (fs.existsSync(prodBackup)) { fs.copyFileSync(prodBackup, productsFile); fs.unlinkSync(prodBackup); }
 });
 
 beforeEach(() => {
   fs.writeFileSync(accountsFile, '[]');
   fs.writeFileSync(ordersFile, '[]');
+  if (fs.existsSync(prodBackup)) fs.copyFileSync(prodBackup, productsFile);
 });
 afterEach(() => {
   fs.writeFileSync(accountsFile, '[]');
   fs.writeFileSync(ordersFile, '[]');
+  if (fs.existsSync(prodBackup)) fs.copyFileSync(prodBackup, productsFile);
 });
 
 // ── Helper: login agent ───────────────────────────────────────
-async function loginAgent(email, password) {
+async function loginAgent(email, password, role = 'customer') {
   const agent = request.agent(app);
-  Account.add({ name: 'Test', email, password, address: '1 St' });
+  Account.add({ name: 'Test', email, password, address: '1 St', role });
   await agent.post('/login').send(`email=${email}&password=${password}`);
   return agent;
 }
@@ -225,5 +232,93 @@ describe('Checkout & Order flow', () => {
     const res = await agent.get('/orders');
     expect(res.status).toBe(200);
     expect(res.text).toMatch(/ORD-/);
+  });
+});
+
+describe('Staff actions', () => {
+  const productPayload = {
+    name: 'Staff Hoodie',
+    price: 39.99,
+    image: '/images/hoodie.svg',
+    category: 'Apparel',
+    type: 'Hoodie',
+    badge: 'New',
+    desc: 'Staff managed product.',
+  };
+
+  test('redirects anonymous users and blocks customer users', async () => {
+    const anon = await request(app).get('/staff/products');
+    expect(anon.status).toBe(302);
+    expect(anon.headers.location).toMatch(/login/);
+
+    const customer = await loginAgent('customer@x.com', 'pass');
+    const blocked = await customer.get('/staff/products');
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.error).toMatch(/Staff access required/i);
+  });
+
+  test('staff can create, update, and delete products', async () => {
+    const staff = await loginAgent('staff@x.com', 'pass', 'staff');
+
+    const created = await staff.post('/staff/products').send(productPayload);
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject(productPayload);
+    expect(Product.getById(created.body.id)).toMatchObject(productPayload);
+
+    const updated = await staff.patch(`/staff/products/${created.body.id}`).send({ price: 34.5, badge: 'Sale' });
+    expect(updated.status).toBe(200);
+    expect(updated.body.price).toBe(34.5);
+    expect(updated.body.badge).toBe('Sale');
+
+    const removed = await staff.delete(`/staff/products/${created.body.id}`);
+    expect(removed.status).toBe(200);
+    expect(removed.body.deleted).toBe(true);
+    expect(Product.getById(created.body.id)).toBeUndefined();
+  });
+
+  test('staff can place an order for a customer', async () => {
+    const customer = Account.add({
+      name: 'Buyer',
+      email: 'buyer-for-staff@x.com',
+      password: 'pass',
+      address: '10 Customer St',
+    });
+    const staff = await loginAgent('order-staff@x.com', 'pass', 'staff');
+
+    const res = await staff.post('/staff/orders').send({
+      customerId: customer.id,
+      items: [{ productId: 1, qty: 2 }],
+    });
+
+    expect(res.status).toBe(201);
+    expect(res.body.userId).toBe(customer.id);
+    expect(res.body.email).toBe(customer.email);
+    expect(res.body.staffId).toBeDefined();
+    expect(res.body.placedBy).toBe('staff');
+    expect(res.body.total).toBeCloseTo(64.78, 2);
+    expect(Order.getByUserId(customer.id)).toHaveLength(1);
+  });
+
+  test('staff order validates customer and items', async () => {
+    const staff = await loginAgent('validator-staff@x.com', 'pass', 'staff');
+
+    const missingCustomer = await staff.post('/staff/orders').send({
+      customerId: 99999,
+      items: [{ productId: 1, qty: 1 }],
+    });
+    expect(missingCustomer.status).toBe(404);
+
+    const customer = Account.add({
+      name: 'Buyer',
+      email: 'buyer-validation@x.com',
+      password: 'pass',
+      address: '11 Customer St',
+    });
+    const invalidItem = await staff.post('/staff/orders').send({
+      customerId: customer.id,
+      items: [{ productId: 99999, qty: 1 }],
+    });
+    expect(invalidItem.status).toBe(400);
+    expect(invalidItem.body.error).toMatch(/not found/i);
   });
 });
